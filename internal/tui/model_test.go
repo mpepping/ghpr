@@ -844,6 +844,7 @@ func newTestModelWith(service GitHubService, pulls []githubapi.PullRequest) Mode
 		Service: service,
 		Search:  githubapi.SearchOptions{Owner: "acme", Limit: 100},
 	})
+	model.recheckDelay = time.Millisecond
 	model.now = func() time.Time { return time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC) }
 	updated, _ := model.Update(pullsLoadedMsg{pulls: pulls, initial: true})
 	return updated.(Model)

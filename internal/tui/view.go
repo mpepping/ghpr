@@ -113,7 +113,7 @@ func (m Model) renderFooter() string {
 	var view strings.Builder
 	if m.status != "" {
 		style := statusStyle
-		if strings.Contains(m.status, "failed") || strings.Contains(m.status, "required") || strings.HasPrefix(m.status, "Unable") {
+		if strings.Contains(m.status, "failed") || strings.Contains(m.status, " skipped") || strings.Contains(m.status, "required") || strings.HasPrefix(m.status, "Unable") {
 			style = errorStyle
 		}
 		view.WriteString(style.Render(m.status))
@@ -125,6 +125,10 @@ func (m Model) renderFooter() string {
 	}
 	view.WriteString(helpStyle.Render("↑/↓ navigate · space select · a all · / filter · R refresh · d diff · m merge · c close · ? help · q quit"))
 	if pr, ok := m.current(); ok {
+		if label := m.dependencyLabel(pr); label != "" {
+			view.WriteByte('\n')
+			view.WriteString(filterStyle.Render(clamp(label, m.textWidth())))
+		}
 		view.WriteByte('\n')
 		view.WriteString(helpStyle.Render(clamp(m.stateLabel(pr)+" · "+pr.URL, m.textWidth())))
 	}
@@ -185,6 +189,7 @@ func (m Model) renderConfirmation() string {
 	verb := m.pending.verb()
 	if m.pending == actionMerge {
 		verb = "approve and " + m.mergeMethod.Label()
+		selected = parentsFirst(selected, m.relations)
 	}
 
 	var view strings.Builder
@@ -220,6 +225,11 @@ func (m Model) renderConfirmation() string {
 	}
 	if blocked := m.blockedCount(selected); blocked > 0 && m.pending == actionMerge {
 		fmt.Fprintf(&view, "%s\n", warnStyle.Render(fmt.Sprintf("! %d selected pull request(s) have failing checks, conflicts or requested changes", blocked)))
+	}
+	if m.pending == actionMerge {
+		for _, warning := range m.mergeWarnings(selected) {
+			fmt.Fprintf(&view, "%s\n", warnStyle.Render(clamp(warning, m.textWidth())))
+		}
 	}
 	view.WriteString(helpStyle.Render("y/enter confirm · n/esc cancel"))
 	return view.String()
@@ -290,6 +300,7 @@ func (m Model) renderDiff() string {
 type layout struct {
 	repository int
 	number     int
+	dependency int
 	age        int
 	author     int
 }
@@ -302,6 +313,9 @@ func (m Model) layout() layout {
 	columns := layout{repository: 26, number: 7}
 	if width < 80 {
 		columns.repository = 18
+	}
+	if width >= 60 {
+		columns.dependency = 6
 	}
 	if width >= 70 {
 		columns.age = 4
@@ -318,6 +332,9 @@ func (m Model) layout() layout {
 func (m Model) renderListHeader() string {
 	columns := m.layout()
 	header := "      " + padRight("REPOSITORY", columns.repository) + " " + padRight("PR", columns.number) + " CI RV"
+	if columns.dependency > 0 {
+		header += " " + padRight("DEP", columns.dependency)
+	}
 	if columns.age > 0 {
 		header += " " + padRight("AGE", columns.age)
 	}
@@ -344,6 +361,9 @@ func (m Model) renderRow(index int) string {
 	repository := padRight(clamp(pr.Repository(), columns.repository), columns.repository)
 	number := padRight(fmt.Sprintf("#%d", pr.Number), columns.number)
 	prefix := fmt.Sprintf("%s%s %s %s %s %s", cursor, checkbox, repository, number, m.renderBuildGlyph(pr), m.renderReviewGlyph(pr))
+	if columns.dependency > 0 {
+		prefix += " " + m.renderDependency(pr, columns.dependency)
+	}
 	if columns.age > 0 {
 		prefix += " " + m.renderAge(pr, columns.age)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v81/github"
 )
@@ -60,9 +61,7 @@ func (c *Client) ApproveAndMerge(ctx context.Context, pr PullRequest) (MergeOutc
 		return autoOutcome, nil
 	}
 
-	result, _, mergeErr := c.github.PullRequests.Merge(ctx, pr.Owner, pr.Repo, pr.Number, "", &github.PullRequestOptions{
-		MergeMethod: string(c.mergeMethod),
-	})
+	result, mergeErr := c.directMerge(ctx, pr)
 	if mergeErr != nil {
 		return "", fmt.Errorf("enable auto-merge: %v; direct %s merge: %s", autoErr, c.mergeMethod, Explain(mergeErr))
 	}
@@ -79,6 +78,28 @@ func (c *Client) ApproveAndMerge(ctx context.Context, pr PullRequest) (MergeOutc
 		}
 	}
 	return MergeOutcomeMerged, nil
+}
+
+// directMerge merges the pull request. Right after another merge into the same
+// base GitHub can answer that the base branch was modified and ask to try
+// again, so that one refusal is retried.
+func (c *Client) directMerge(ctx context.Context, pr PullRequest) (*github.PullRequestMergeResult, error) {
+	const attempts = 4
+	for attempt := 1; ; attempt++ {
+		result, _, err := c.github.PullRequests.Merge(ctx, pr.Owner, pr.Repo, pr.Number, "", &github.PullRequestOptions{
+			MergeMethod: string(c.mergeMethod),
+		})
+		var response *github.ErrorResponse
+		if attempt == attempts || !errors.As(err, &response) ||
+			!strings.Contains(strings.ToLower(response.Message), "base branch was modified") {
+			return result, err
+		}
+		select {
+		case <-time.After(c.mergeRetryDelay):
+		case <-ctx.Done():
+			return result, err
+		}
+	}
 }
 
 func (c *Client) deleteHeadBranch(ctx context.Context, pr PullRequest) error {
