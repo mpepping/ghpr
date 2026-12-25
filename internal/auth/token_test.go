@@ -55,7 +55,7 @@ func TestTokenFromPathPrefersExistingHostsFile(t *testing.T) {
 		t.Fatalf("write hosts file: %v", err)
 	}
 
-	token, err := tokenFromPath(path, DefaultHost, envValues(map[string]string{"GH_TOKEN": "token-from-env"}))
+	token, err := tokenFromPath(path, DefaultHost, envValues(map[string]string{"GH_TOKEN": "token-from-env"}), noGH)
 	if err != nil {
 		t.Fatalf("tokenFromPath() error = %v", err)
 	}
@@ -71,7 +71,7 @@ func TestTokenFromPathUsesEnvironmentWhenFileDoesNotExist(t *testing.T) {
 	token, err := tokenFromPath(path, DefaultHost, envValues(map[string]string{
 		"GH_TOKEN":     " token-from-gh ",
 		"GITHUB_TOKEN": "token-from-github",
-	}))
+	}), noGH)
 	if err != nil {
 		t.Fatalf("tokenFromPath() error = %v", err)
 	}
@@ -88,9 +88,53 @@ func TestTokenFromPathDoesNotUseEnvironmentForInvalidExistingFile(t *testing.T) 
 		t.Fatalf("write hosts file: %v", err)
 	}
 
-	_, err := tokenFromPath(path, DefaultHost, envValues(map[string]string{"GH_TOKEN": "token-from-env"}))
+	_, err := tokenFromPath(path, DefaultHost, envValues(map[string]string{"GH_TOKEN": "token-from-env"}), noGH)
 	if err == nil || !strings.Contains(err.Error(), "no OAuth token") {
 		t.Fatalf("tokenFromPath() error = %v, want missing OAuth token error", err)
+	}
+}
+
+func noGH(string) (string, error) {
+	return "", errors.New("gh is unavailable")
+}
+
+func TestTokenFromPathAsksGHWhenFileHasNoPlainToken(t *testing.T) {
+	t.Parallel()
+
+	for name, contents := range map[string]string{
+		"system credential store": `github.com:
+  git_protocol: https
+  users:
+    octocat:
+  user: octocat
+`,
+		"expiring token": `github.com:
+  users:
+    octocat:
+      refreshable_oauth_token:
+        access_token: possibly-expired
+        refresh_token: refresh
+        expires_at: 2026-01-01T00:00:00Z
+  user: octocat
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "hosts.yml")
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatalf("write hosts file: %v", err)
+			}
+			token, err := tokenFromPath(path, DefaultHost, envValues(nil), func(host string) (string, error) {
+				return "token-from-gh-for-" + host, nil
+			})
+			if err != nil {
+				t.Fatalf("tokenFromPath() error = %v", err)
+			}
+			if token != "token-from-gh-for-github.com" {
+				t.Fatalf("tokenFromPath() = %q, want the token gh returned", token)
+			}
+		})
 	}
 }
 
@@ -99,6 +143,7 @@ func TestHostsPathPrecedence(t *testing.T) {
 
 	tests := []struct {
 		name    string
+		goos    string
 		env     map[string]string
 		home    string
 		want    string
@@ -120,6 +165,26 @@ func TestHostsPathPrecedence(t *testing.T) {
 			want: filepath.Join("/home/octocat", ".config", "gh", "hosts.yml"),
 		},
 		{
+			name: "Windows application data",
+			goos: "windows",
+			env:  map[string]string{"AppData": "/appdata"},
+			home: "/home/octocat",
+			want: filepath.Join("/appdata", "GitHub CLI", "hosts.yml"),
+		},
+		{
+			name: "XDG config directory on Windows",
+			goos: "windows",
+			env:  map[string]string{"XDG_CONFIG_HOME": "/xdg", "AppData": "/appdata"},
+			want: filepath.Join("/xdg", "gh", "hosts.yml"),
+		},
+		{
+			name: "application data is ignored elsewhere",
+			goos: "linux",
+			env:  map[string]string{"AppData": "/appdata"},
+			home: "/home/octocat",
+			want: filepath.Join("/home/octocat", ".config", "gh", "hosts.yml"),
+		},
+		{
 			name:    "home lookup failure",
 			homeErr: errors.New("no home"),
 		},
@@ -128,7 +193,7 @@ func TestHostsPathPrecedence(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			path, err := hostsPath(envValues(test.env), func() (string, error) {
+			path, err := hostsPath(test.goos, envValues(test.env), func() (string, error) {
 				return test.home, test.homeErr
 			})
 			if test.homeErr != nil {

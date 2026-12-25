@@ -72,7 +72,7 @@ func printUsage(flagOutput io.Writer, flags *flag.FlagSet) {
 	fmt.Fprintln(flagOutput)
 	fmt.Fprintln(flagOutput, "Usage: ghpr [options]")
 	fmt.Fprintln(flagOutput)
-	fmt.Fprintln(flagOutput, "Authentication uses ~/.config/gh/hosts.yml when present, otherwise GH_TOKEN or GITHUB_TOKEN.")
+	fmt.Fprintln(flagOutput, "Authentication uses the GitHub CLI login when present, otherwise GH_TOKEN or GITHUB_TOKEN.")
 	fmt.Fprintln(flagOutput, "Defaults may be set in ~/.config/ghpr/config.yml.")
 	fmt.Fprintln(flagOutput)
 	fmt.Fprintln(flagOutput, "Options:")
@@ -205,6 +205,7 @@ func run(ctx context.Context, resolved settings, stdout io.Writer) error {
 
 	client, err := githubapi.New(githubapi.Config{
 		Token:        token,
+		RefreshToken: func() (string, error) { return auth.TokenForHost(resolved.host) },
 		Host:         resolved.host,
 		MergeMethod:  resolved.mergeMethod,
 		DeleteBranch: resolved.deleteBranch,

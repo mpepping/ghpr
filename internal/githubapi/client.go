@@ -219,6 +219,9 @@ const (
 // Config describes how the client talks to GitHub.
 type Config struct {
 	Token string
+	// RefreshToken, when set, looks the token up again after GitHub rejected
+	// it. Expiring tokens can be replaced while ghpr is running.
+	RefreshToken func() (string, error)
 	// Host is the GitHub host. Empty or "github.com" uses the public API,
 	// anything else is treated as a GitHub Enterprise Server instance.
 	Host         string
@@ -274,8 +277,11 @@ func WithTimeout(timeout time.Duration) Option {
 
 // New creates an authenticated client from cfg.
 func New(cfg Config) (*Client, error) {
-	httpClient := &http.Client{Transport: newRetryTransport(nil)}
-	client := github.NewClient(httpClient).WithAuthToken(cfg.Token)
+	client := github.NewClient(&http.Client{Transport: &authTransport{
+		base:    newRetryTransport(nil),
+		token:   cfg.Token,
+		refresh: cfg.RefreshToken,
+	}})
 
 	if host := normalizeHost(cfg.Host); host != "" && host != defaultHost {
 		enterprise, err := client.WithEnterpriseURLs("https://"+host, "https://"+host)
