@@ -75,6 +75,7 @@ func helpContent() string {
 	for _, line := range [][2]string{
 		{"CI", "checks rollup: ✓ passed · … running · ✗ failed · ? unreadable · – none"},
 		{"RV", "merge readiness: ⚠ conflicts · ✓ approved · ✗ changes requested · ○ review required"},
+		{"DEP", "↳12 depends on #12 · ↻ needs a rebase or update · ~2 shares files with 2 others"},
 		{"AGE", "time since the pull request was last updated"},
 	} {
 		fmt.Fprintf(&content, "  %s  %s\n", padRight(line[0], 12), helpStyle.Render(line[1]))

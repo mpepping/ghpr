@@ -182,6 +182,18 @@ type PullRequestState struct {
 	Build     BuildStatus
 	Mergeable MergeableState
 	Review    ReviewDecision
+	// Behind is set when the base branch requires pull requests to be up to
+	// date and this one is not.
+	Behind bool
+
+	// BaseRef and HeadRef are the branches the pull request merges into and
+	// from. Fork is set when the head branch lives in another repository.
+	BaseRef       string
+	HeadRef       string
+	DefaultBranch string
+	Fork          bool
+	// Files lists the changed paths, up to the first 100.
+	Files []string
 }
 
 // Summary renders the state as a short human readable line.
@@ -196,6 +208,9 @@ func (s PullRequestState) Summary() string {
 	}
 	if s.Mergeable == MergeableConflicting {
 		parts = append(parts, "conflicts")
+	}
+	if s.Behind {
+		parts = append(parts, "behind")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -239,6 +254,9 @@ type Client struct {
 	deleteBranch bool
 	dryRun       bool
 	timeout      time.Duration
+	// mergeRetryDelay is the pause before repeating a merge that GitHub
+	// refused because the base branch had only just changed.
+	mergeRetryDelay time.Duration
 
 	viewerMu    sync.Mutex
 	viewerLogin string
@@ -306,6 +324,8 @@ func NewClientWithGitHub(client *github.Client, options ...Option) *Client {
 		github:      client,
 		mergeMethod: MergeMethodSquash,
 		timeout:     DefaultTimeout,
+
+		mergeRetryDelay: 2 * time.Second,
 	}
 	for _, option := range options {
 		option(wrapped)
@@ -543,7 +563,13 @@ func (c *Client) PullRequestStates(ctx context.Context, pulls []PullRequest) (ma
 		selections = append(selections, fmt.Sprintf(`%s: resource(url: $%s) {
   ... on PullRequest {
     mergeable
+    mergeStateStatus
     reviewDecision
+    baseRefName
+    headRefName
+    isCrossRepository
+    baseRepository { defaultBranchRef { name } }
+    files(first: 100) { nodes { path } }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   }
 }`, alias, variable))
@@ -573,7 +599,9 @@ func (c *Client) PullRequestStates(ctx context.Context, pulls []PullRequest) (ma
 	failedAliases := make(map[string]bool, len(response.Errors))
 	messages := make([]string, 0, len(response.Errors))
 	for _, graphQLError := range response.Errors {
-		if alias := aliasFromPath(graphQLError.Path); alias != "" {
+		// An unreadable file list does not invalidate the other fields.
+		filesOnly := len(graphQLError.Path) > 1 && graphQLError.Path[1] == "files"
+		if alias := aliasFromPath(graphQLError.Path); alias != "" && !filesOnly {
 			failedAliases[alias] = true
 		}
 		messages = append(messages, graphQLError.Message)
@@ -591,6 +619,15 @@ func (c *Client) PullRequestStates(ctx context.Context, pulls []PullRequest) (ma
 			Build:     BuildStatusNone,
 			Mergeable: mergeableState(resource.Mergeable),
 			Review:    reviewDecision(resource.ReviewDecision),
+			Behind:    strings.EqualFold(resource.MergeStateStatus, "BEHIND"),
+			BaseRef:   resource.BaseRefName,
+			HeadRef:   resource.HeadRefName,
+			Fork:      resource.IsCrossRepository,
+
+			DefaultBranch: resource.BaseRepository.DefaultBranchRef.Name,
+		}
+		for _, file := range resource.Files.Nodes {
+			state.Files = append(state.Files, file.Path)
 		}
 		if len(resource.Commits.Nodes) > 0 && resource.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
 			state.Build = buildStatus(resource.Commits.Nodes[0].Commit.StatusCheckRollup.State)
@@ -674,7 +711,23 @@ type pullRequestStatesGraphQLResponse struct {
 	Data map[string]*struct {
 		Mergeable      string `json:"mergeable"`
 		ReviewDecision string `json:"reviewDecision"`
-		Commits        struct {
+
+		MergeStateStatus  string `json:"mergeStateStatus"`
+		BaseRefName       string `json:"baseRefName"`
+		HeadRefName       string `json:"headRefName"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+		BaseRepository    struct {
+			DefaultBranchRef struct {
+				Name string `json:"name"`
+			} `json:"defaultBranchRef"`
+		} `json:"baseRepository"`
+		Files struct {
+			Nodes []struct {
+				Path string `json:"path"`
+			} `json:"nodes"`
+		} `json:"files"`
+
+		Commits struct {
 			Nodes []struct {
 				Commit struct {
 					StatusCheckRollup *struct {
