@@ -9,7 +9,7 @@
 ## Features
 
 - Find open pull requests across all non-archived repositories owned by a GitHub account, or scope the search to reviews requested from you.
-- Select one or many pull requests in a terminal UI.
+- Select one or more pull requests in a terminal UI.
 - Show merge readiness at a glance: CI / checks status, review decision, merge conflicts, age and author.
 - Filter the list by repository, title, author or number without reloading.
 - Refresh the list and all statuses from GitHub without restarting.
@@ -25,7 +25,6 @@
 
 > [!WARNING]
 > Merge and close are destructive actions. Take time to review PR's. Use `--dry-run` when in doubt.
-
 
 ## Installation
 
@@ -56,13 +55,14 @@ make build
 
 ## Authentication
 
-`ghpr` first reads the token for the active account on the target host from the GitHub CLI `hosts.yml` file. The path is resolved in this order:
+`ghpr` uses the GitHub CLI login of the active account on the target host. It first looks for the `hosts.yml` file, whose path is resolved in this order:
 
 1. `$GH_CONFIG_DIR/hosts.yml`
 2. `$XDG_CONFIG_HOME/gh/hosts.yml`
-3. `$HOME/.config/gh/hosts.yml`
+3. `%AppData%\GitHub CLI\hosts.yml` (Windows only)
+4. `$HOME/.config/gh/hosts.yml`
 
-Both the current multi-account format and the legacy `oauth_token` format are supported. The `gh` executable is not invoked.
+If that file contains a plain-text `oauth_token`, it is used directly. Otherwise `ghpr` runs `gh auth token`, which requires `gh` in your `PATH`. This covers logins where `gh` keeps the token in the system credential store (such as Windows Credential Manager or the macOS Keychain) and expiring tokens that `gh` renews automatically.
 
 Only when `hosts.yml` does not exist, `ghpr` falls back to `GH_TOKEN` and then `GITHUB_TOKEN`:
 
@@ -71,7 +71,7 @@ export GH_TOKEN="github_pat_..."
 ghpr
 ```
 
-If an existing `hosts.yml` is malformed or has no token for the active user on the target host, `ghpr` reports the configuration error instead of silently using another credential.
+If an existing `hosts.yml` is malformed, has no entry for the target host, or no token can be obtained for its active user, `ghpr` reports the configuration error instead of silently using another credential.
 
 For private repositories, the token must be able to read those repositories. Approving, merging, commenting, and closing also require the corresponding pull-request, contents, and issues write permissions. A classic personal access token normally needs the `repo` scope.
 
@@ -79,7 +79,7 @@ When `--owner` is omitted, `ghpr` uses the login associated with the selected to
 
 ### GitHub Enterprise Server
 
-Pass `--host`, or set `GH_HOST`, to target an Enterprise instance. The token is then read from that host's entry in `hosts.yml`.
+Pass `--host`, or set `GH_HOST`, to target an Enterprise instance. The login for that host is then used.
 
 ```sh
 ghpr --host github.example.com --owner platform-team
@@ -136,12 +136,12 @@ ghpr --owner mpepping --dry-run
 
 ### Scopes
 
-| Scope              | Pull requests loaded                                              |
-| ------------------ | ----------------------------------------------------------------- |
-| `owned` (default)  | Open pull requests in repositories owned by `--owner`             |
-| `review-requested` | Open pull requests where your review has been requested           |
+| Scope              | Pull requests loaded                                                |
+| ------------------ | ------------------------------------------------------------------- |
+| `owned` (default)  | Open pull requests in repositories owned by `--owner`               |
+| `review-requested` | Open pull requests where your review has been requested             |
 | `involved`         | Open pull requests you authored, commented on, or were mentioned in |
-| `authored`         | Open pull requests you opened                                     |
+| `authored`         | Open pull requests you opened                                       |
 
 `owned` requires an owner. The other scopes work without one, and accept `--owner` as an extra filter.
 
@@ -193,32 +193,34 @@ Each record looks like this:
 
 ### TUI keys
 
-![TUI](reference/tui.png)
+<p align="center">
+  <img src="reference/tui.png" alt="TUI" width="800" />
+</p>
 
-Press `?` in the UI for the same list.
+Press `?` in the UI for the a list of available keybindings.
 
-| Key                  | Action                                              |
-| -------------------- | --------------------------------------------------- |
-| `↑` / `↓`, `j` / `k` | Navigate                                            |
-| `g` / `G`            | Jump to the first or last pull request              |
-| `space`              | Select or deselect the current pull request         |
-| `a`                  | Select or deselect all *visible* pull requests      |
-| `/`                  | Filter the list                                     |
-| `esc`                | Clear the active filter                             |
-| `R` / `ctrl+r`       | Reload pull requests and statuses from GitHub       |
-| `d`                  | Open the highlighted pull request's diff            |
-| `w`                  | Open the highlighted pull request in a browser      |
-| `L`                  | Show the session log                                |
-| `?`                  | Show help                                           |
-| `m`                  | Approve and merge selected pull requests            |
-| `A`                  | Approve selected pull requests without merging      |
-| `c`                  | Close selected pull requests                        |
-| `r`                  | Request changes on selected pull requests           |
-| `C`                  | Comment on selected pull requests                   |
-| `u`                  | Update selected branches from their base            |
-| `y` / `enter`        | Confirm an action                                   |
-| `n` / `esc`          | Cancel a prompt                                     |
-| `q`                  | Quit                                                |
+| Key                  | Action                                         |
+| -------------------- | ---------------------------------------------- |
+| `↑` / `↓`, `j` / `k` | Navigate                                       |
+| `g` / `G`            | Jump to the first or last pull request         |
+| `space`              | Select or deselect the current pull request    |
+| `a`                  | Select or deselect all _visible_ pull requests |
+| `/`                  | Filter the list                                |
+| `esc`                | Clear the active filter                        |
+| `R` / `ctrl+r`       | Reload pull requests and statuses from GitHub  |
+| `d`                  | Open the highlighted pull request's diff       |
+| `w`                  | Open the highlighted pull request in a browser |
+| `L`                  | Show the session log                           |
+| `?`                  | Show help                                      |
+| `m`                  | Approve and merge selected pull requests       |
+| `A`                  | Approve selected pull requests without merging |
+| `c`                  | Close selected pull requests                   |
+| `r`                  | Request changes on selected pull requests      |
+| `C`                  | Comment on selected pull requests              |
+| `u`                  | Update selected branches from their base       |
+| `y` / `enter`        | Confirm an action                              |
+| `n` / `esc`          | Cancel a prompt                                |
+| `q`                  | Quit                                           |
 
 In a message prompt, `enter` inserts a newline, `ctrl+d` accepts the message, and `ctrl+e` opens `$EDITOR` (or `editor:` from the config file) to compose it.
 
@@ -245,7 +247,7 @@ In a message prompt, `enter` inserts a newline, `ctrl+d` accepts the message, an
 
 | Glyph | Meaning                                 |
 | ----- | --------------------------------------- |
-| `⚠`   | Conflicts with the base branch          |
+| `⚠`  | Conflicts with the base branch          |
 | `✓`   | Approved                                |
 | `✗`   | Changes requested                       |
 | `○`   | Review required by branch protection    |
@@ -271,15 +273,15 @@ Press `/` and type to narrow the list as you type. Terms are matched case-insens
 
 ### Diff viewer
 
-| Key             | Action                     |
-| --------------- | -------------------------- |
-| `space`, `pgdn` | Page down                  |
-| `pgup`          | Page up                    |
-| `↑` / `↓`       | Scroll line by line        |
-| `/`             | Search the diff            |
-| `n` / `N`       | Next / previous match      |
-| `]` / `[`       | Next / previous file       |
-| `w`             | Open the pull request      |
+| Key             | Action                        |
+| --------------- | ----------------------------- |
+| `space`, `pgdn` | Page down                     |
+| `pgup`          | Page up                       |
+| `↑` / `↓`       | Scroll line by line           |
+| `/`             | Search the diff               |
+| `n` / `N`       | Next / previous match         |
+| `]` / `[`       | Next / previous file          |
+| `w`             | Open the pull request         |
 | `esc`, `q`      | Back to the pull request list |
 
 Diffs are cached for the session, so reopening one is instant; a refresh clears the cache. Diffs larger than 2 MB are truncated with a notice.

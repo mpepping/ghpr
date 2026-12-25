@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -14,9 +15,12 @@ import (
 // DefaultHost is the GitHub host used when none is configured.
 const DefaultHost = "github.com"
 
-// Token returns the token for the active github.com account in the GitHub CLI
-// hosts file. Environment variables are consulted only when that file does not
-// exist.
+// errNoStoredToken reports that hosts.yml knows the host but does not hold a
+// plain-text token for it. The GitHub CLI does this when the token lives in the
+// system credential store, or when it is an expiring token.
+var errNoStoredToken = errors.New("no OAuth token found")
+
+// Token returns the token for the active github.com account. See TokenForHost.
 func Token() (string, error) {
 	return TokenForHost(DefaultHost)
 }
@@ -24,13 +28,17 @@ func Token() (string, error) {
 // TokenForHost returns the token for the active account on host. GitHub
 // Enterprise Server instances are stored under their own key in hosts.yml, so
 // the host must be selected explicitly.
+//
+// When hosts.yml lists the host without a plain-text token, the GitHub CLI is
+// asked for it. Environment variables are consulted only when hosts.yml does
+// not exist.
 func TokenForHost(host string) (string, error) {
 	host = normalizeHost(host)
-	path, err := hostsPath(os.Getenv, os.UserHomeDir)
+	path, err := hostsPath(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		return "", err
 	}
-	return tokenFromPath(path, host, os.Getenv)
+	return tokenFromPath(path, host, os.Getenv, tokenFromGH)
 }
 
 // normalizeHost accepts values such as "https://github.example.com/" and
@@ -49,12 +57,18 @@ func normalizeHost(host string) string {
 	return strings.ToLower(host)
 }
 
-func hostsPath(getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
+// hostsPath mirrors how the GitHub CLI locates its configuration directory.
+func hostsPath(goos string, getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
 	if configDir := strings.TrimSpace(getenv("GH_CONFIG_DIR")); configDir != "" {
 		return filepath.Join(configDir, "hosts.yml"), nil
 	}
 	if configHome := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); configHome != "" {
 		return filepath.Join(configHome, "gh", "hosts.yml"), nil
+	}
+	if goos == "windows" {
+		if appData := strings.TrimSpace(getenv("AppData")); appData != "" {
+			return filepath.Join(appData, "GitHub CLI", "hosts.yml"), nil
+		}
 	}
 
 	home, err := userHomeDir()
@@ -64,10 +78,21 @@ func hostsPath(getenv func(string) string, userHomeDir func() (string, error)) (
 	return filepath.Join(home, ".config", "gh", "hosts.yml"), nil
 }
 
-func tokenFromPath(path, host string, getenv func(string) string) (string, error) {
+func tokenFromPath(
+	path, host string,
+	getenv func(string) string,
+	ghToken func(host string) (string, error),
+) (string, error) {
 	contents, err := os.ReadFile(path)
 	if err == nil {
 		token, parseErr := tokenFromHosts(contents, host)
+		if errors.Is(parseErr, errNoStoredToken) {
+			token, ghErr := ghToken(host)
+			if ghErr != nil {
+				return "", fmt.Errorf("%w in %s, and asking the GitHub CLI for it failed: %w", parseErr, path, ghErr)
+			}
+			return token, nil
+		}
 		if parseErr != nil {
 			return "", fmt.Errorf("read GitHub token from %s: %w", path, parseErr)
 		}
@@ -116,9 +141,9 @@ func tokenFromHosts(contents []byte, wanted string) (string, error) {
 	}
 
 	if host.User != "" {
-		return "", fmt.Errorf("no OAuth token found for active %s user %q", wanted, host.User)
+		return "", fmt.Errorf("%w for active %s user %q", errNoStoredToken, wanted, host.User)
 	}
-	return "", fmt.Errorf("no OAuth token found for %s", wanted)
+	return "", fmt.Errorf("%w for %s", errNoStoredToken, wanted)
 }
 
 type hostConfig struct {
