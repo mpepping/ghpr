@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v81/github"
 )
@@ -299,7 +301,7 @@ func TestPullRequestStates(t *testing.T) {
 		{Build: BuildStatusNone, Mergeable: MergeableClean, Review: ReviewDecisionNone},
 	}
 	for index, pr := range pulls {
-		if got := states[pr.Key()]; got != want[index] {
+		if got := states[pr.Key()]; !reflect.DeepEqual(got, want[index]) {
 			t.Errorf("state for %s = %#v, want %#v", pr.Key(), got, want[index])
 		}
 	}
@@ -338,6 +340,74 @@ func TestPullRequestStatesReturnsPartialResultsAndError(t *testing.T) {
 	}
 	if got := states[pulls[1].Key()]; got.Build != BuildStatusUnknown {
 		t.Errorf("failed pull request state = %#v, want unknown build", got)
+	}
+}
+
+func TestPullRequestStatesReadsBranchesAndFiles(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writeJSON(t, writer, map[string]any{
+			"data": map[string]any{
+				"pr0": map[string]any{
+					"mergeable":         "MERGEABLE",
+					"mergeStateStatus":  "BEHIND",
+					"baseRefName":       "main",
+					"headRefName":       "feature",
+					"isCrossRepository": true,
+					"baseRepository":    map[string]any{"defaultBranchRef": map[string]any{"name": "main"}},
+					"files":             map[string]any{"nodes": []any{map[string]any{"path": "go.mod"}, map[string]any{"path": "go.sum"}}},
+				},
+				"pr1": map[string]any{"mergeable": "CONFLICTING", "baseRefName": "main", "files": nil},
+			},
+			"errors": []map[string]any{{"message": "files timed out", "path": []any{"pr1", "files"}}},
+		})
+	}))
+	defer server.Close()
+
+	pulls := testPulls(2)
+	states, err := testClient(t, server).PullRequestStates(context.Background(), pulls)
+	if err == nil {
+		t.Error("the unreadable file list was not reported")
+	}
+	want := PullRequestState{
+		Build: BuildStatusNone, Mergeable: MergeableClean, Behind: true,
+		BaseRef: "main", HeadRef: "feature", DefaultBranch: "main", Fork: true,
+		Files: []string{"go.mod", "go.sum"},
+	}
+	if got := states[pulls[0].Key()]; !reflect.DeepEqual(got, want) {
+		t.Errorf("state = %#v, want %#v", got, want)
+	}
+	if got := states[pulls[1].Key()]; got.Mergeable != MergeableConflicting || got.BaseRef != "main" {
+		t.Errorf("an unreadable file list discarded the other fields: %#v", got)
+	}
+}
+
+// GitHub refuses a merge while it is still processing the previous one.
+func TestDirectMergeRetriesOnlyWhenBaseWasModified(t *testing.T) {
+	t.Parallel()
+
+	for message, wantAttempts := range map[string]int{
+		"Base branch was modified. Review and try the merge again.": 2,
+		"Pull Request is not mergeable":                             1,
+	} {
+		attempts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if attempts++; attempts == 1 {
+				writer.WriteHeader(http.StatusMethodNotAllowed)
+				writeJSON(t, writer, map[string]any{"message": message})
+				return
+			}
+			writeJSON(t, writer, map[string]any{"merged": true})
+		}))
+		client := testClient(t, server)
+		client.mergeRetryDelay = time.Millisecond
+
+		_, err := client.directMerge(context.Background(), testPulls(1)[0])
+		server.Close()
+		if attempts != wantAttempts || (err == nil) != (wantAttempts == 2) {
+			t.Errorf("%q: attempts = %d, error = %v", message, attempts, err)
+		}
 	}
 }
 

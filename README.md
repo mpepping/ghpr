@@ -11,6 +11,7 @@
 - Find open pull requests across all non-archived repositories owned by a GitHub account, or scope the search to reviews requested from you.
 - Select one or more pull requests in a terminal UI.
 - Show merge readiness at a glance: CI / checks status, review decision, merge conflicts, age and author.
+- See which pull requests depend on each other, need a rebase, or change the same files.
 - Filter the list by repository, title, author or number without reloading.
 - Refresh the list and all statuses from GitHub without restarting.
 - View the highlighted pull request's colorized diff in a built-in pager, with search and file-to-file navigation.
@@ -227,9 +228,9 @@ In a message prompt, `enter` inserts a newline, `ctrl+d` accepts the message, an
 ### Columns
 
 ```text
-      REPOSITORY                 PR      CI RV AGE  AUTHOR           TITLE
-> [x] mpepping/ghpr              #12     ✓  ✓  2h   mpepping         Skip approval on self-created PRs
-  [ ] mpepping/docker-jitsi-meet #340    ✗  ⚠  3d   dependabot[bot]  Bump alpine from 3.19 to 3.20 in /base
+      REPOSITORY                 PR      CI RV DEP    AGE  AUTHOR           TITLE
+> [x] mpepping/ghpr              #12     ✓  ✓  –      2h   mpepping         Skip approval on self-created PRs
+  [ ] mpepping/docker-jitsi-meet #340    ✗  ⚠  ↻      3d   dependabot[bot]  Bump alpine from 3.19 to 3.20 in /base
 ```
 
 `CI` is the status-check rollup for the latest commit:
@@ -254,9 +255,29 @@ In a message prompt, `enter` inserts a newline, `ctrl+d` accepts the message, an
 | `–`   | No review decision (no protection rule) |
 | `·`   | Still loading                           |
 
-`AGE` is the time since the pull request was last updated; anything older than 30 days is highlighted. The `AGE` and `AUTHOR` columns are dropped automatically on narrow terminals.
+`DEP` shows how a pull request relates to the others in the list. When several apply, the first one in this table is shown; the footer lists all of them for the highlighted pull request:
+
+| Glyph | Meaning                                                                          |
+| ----- | -------------------------------------------------------------------------------- |
+| `↳12` | Depends on #12: its base branch is the head branch of #12                        |
+| `↻`   | Needs a rebase or update: it conflicts, or its base requires an up-to-date branch |
+| `~2`  | Changes the same files as 2 others, so merging one may put the others in conflict |
+| `–`   | No known relation                                                                |
+| `·`   | Still loading                                                                    |
+
+`~` is a prediction: changes to the same file often merge cleanly. Only pull requests in the loaded list are compared, using the first 100 changed files of each.
+
+`AGE` is the time since the pull request was last updated; anything older than 30 days is highlighted. The `DEP`, `AGE` and `AUTHOR` columns are dropped automatically on narrow terminals.
 
 Every status is encoded as a distinct glyph as well as a color, so the UI stays readable with `--no-color`, with `NO_COLOR` set, and for colorblind users.
+
+### Merging related pull requests
+
+When several pull requests are merged in one go:
+
+- A stacked pull request is merged after the one it depends on, and skipped if that one was not merged.
+- After a merge, `ghpr` waits up to about 30 seconds for GitHub to re-evaluate the next pull request in the same repository. If it now conflicts, it is skipped before it is approved, and stays selected.
+- `ghpr` never rebases a branch or changes a base branch by itself. GitHub moves a stacked pull request to the new base when the merged branch is deleted, either by the repository's "automatically delete head branches" setting or by `--delete-branch`. Without that, the stacked pull request is skipped rather than merged into the old branch.
 
 ### Filtering
 

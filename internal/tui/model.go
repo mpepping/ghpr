@@ -215,6 +215,11 @@ type Model struct {
 	stateQueue   []githubapi.PullRequest
 	stateNext    int
 	stateWarning string
+	// relations is replaced as a whole, never modified, so a running batch can
+	// keep reading the one it started with.
+	relations    map[string]relation
+	rechecks     int
+	recheckDelay time.Duration
 
 	generation      int
 	batchGeneration int
@@ -276,6 +281,8 @@ func New(options Options) Model {
 		diffCache:   make(map[string]string),
 		states:      make(map[string]githubapi.PullRequestState),
 		mode:        modeLoading,
+
+		recheckDelay: defaultRecheckDelay,
 	}
 	if model.filter != "" {
 		model.filterInput.SetValue(model.filter)
@@ -321,7 +328,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.batchDone++
 		m.batchResults = append(m.batchResults, msg.result)
-		if msg.result.err != nil {
+		if msg.result.err != nil && !isSkipped(msg.result.err) {
 			m.batchFailed++
 		}
 		m = m.recordResult(msg.result)
@@ -330,7 +337,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.generation != m.batchGeneration {
 			return m, nil
 		}
-		return m.finishBatch(msg), nil
+		return m.finishBatch(msg).scheduleRecheck()
+	case recheckStatesMsg:
+		return m.startRecheck(msg)
 	case diffLoadedMsg:
 		return m.finishDiff(msg), nil
 	case editorFinishedMsg:
@@ -432,6 +441,8 @@ func (m Model) finishLoad(message pullsLoadedMsg) (tea.Model, tea.Cmd) {
 	m.stateQueue = append([]githubapi.PullRequest(nil), m.pulls...)
 	m.stateNext = 0
 	m.stateWarning = ""
+	m.rechecks = 0
+	m.relations = findRelations(m.pulls, m.states)
 	// Diffs may have changed since they were cached.
 	m.diffCache = make(map[string]string)
 
@@ -539,7 +550,11 @@ func (m Model) finishStateBatch(message statesLoadedMsg) (tea.Model, tea.Cmd) {
 		m.log = append(m.log, logEntry{at: m.now(), message: "state query: " + message.err.Error(), failed: true})
 	}
 	m.stateNext += len(message.keys)
-	return m, m.loadNextStateBatch()
+	m.relations = findRelations(m.pulls, m.states)
+	if next := m.loadNextStateBatch(); next != nil {
+		return m, next
+	}
+	return m.scheduleRecheck()
 }
 
 func (m Model) updateList(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -854,6 +869,10 @@ func (m Model) startBatch() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.pending == actionMerge {
+		selected = parentsFirst(selected, m.relations)
+	}
+
 	actionContext, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
 	m.mode = modeRunning
@@ -896,6 +915,7 @@ func waitForBatchEvent(events chan tea.Msg) tea.Cmd {
 func (m Model) runBatch(ctx context.Context, events chan<- tea.Msg, selectedAction action, pulls []githubapi.PullRequest, comment string, generation int) {
 	defer close(events)
 
+	merges := m.newMergeBatch(pulls)
 	results := make([]actionResult, 0, len(pulls))
 	for _, pr := range pulls {
 		if ctx.Err() != nil {
@@ -906,7 +926,7 @@ func (m Model) runBatch(ctx context.Context, events chan<- tea.Msg, selectedActi
 		result := actionResult{pr: pr}
 		switch selectedAction {
 		case actionMerge:
-			outcome, err := m.service.ApproveAndMerge(ctx, pr)
+			outcome, err := merges.merge(ctx, pr)
 			result.outcome = string(outcome)
 			result.err = err
 		case actionApprove:
@@ -953,10 +973,14 @@ func (m Model) finishBatch(message batchFinishedMsg) Model {
 	m.batchEvents = nil
 
 	succeeded := make(map[string]bool)
-	failures := 0
+	failures, skipped := 0, 0
 	outcomes := make(map[string]int)
 
 	for _, result := range message.results {
+		if isSkipped(result.err) {
+			skipped++
+			continue
+		}
 		if result.err != nil {
 			failures++
 			continue
@@ -975,6 +999,8 @@ func (m Model) finishBatch(message batchFinishedMsg) Model {
 		}
 		m.pulls = remaining
 		m.stateQueue = pruneQueue(m.stateQueue, succeeded, &m.stateNext)
+		m = m.forgetMergeability(message.results)
+		m.relations = findRelations(m.pulls, m.states)
 	}
 
 	summary := make([]string, 0, len(outcomes)+1)
@@ -983,6 +1009,9 @@ func (m Model) finishBatch(message batchFinishedMsg) Model {
 			summary = append(summary, fmt.Sprintf("%d %s", count, name))
 		}
 	}
+	if skipped > 0 {
+		summary = append(summary, fmt.Sprintf("%d skipped", skipped))
+	}
 	if failures > 0 {
 		summary = append(summary, fmt.Sprintf("%d failed", failures))
 	}
@@ -990,7 +1019,7 @@ func (m Model) finishBatch(message batchFinishedMsg) Model {
 		summary = append(summary, "nothing to do")
 	}
 	status := "Completed: " + strings.Join(summary, ", ")
-	if failures > 0 {
+	if failures+skipped > 0 {
 		status += "  (press L for the full log)"
 	}
 
